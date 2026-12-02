@@ -57,12 +57,21 @@
     header.addEventListener('click', function (e) {
       if (e.target.closest && e.target.closest('.nav-links a')) setOpen(false);
     });
+    document.addEventListener('pointerdown', function (e) {
+      if (header.classList.contains('is-open') && !header.contains(e.target)) setOpen(false);
+    });
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && header.classList.contains('is-open')) {
         setOpen(false);
         toggle.focus();
       }
     });
+    if (window.matchMedia) {
+      var wideNav = window.matchMedia('(min-width: 861px)');
+      var closeOnWide = function () { if (wideNav.matches && header.classList.contains('is-open')) setOpen(false); };
+      if (wideNav.addEventListener) wideNav.addEventListener('change', closeOnWide);
+      else if (wideNav.addListener) wideNav.addListener(closeOnWide);
+    }
   }
 
   /* ---------- Before / after slider ---------- */
@@ -71,6 +80,7 @@
     var range = view.querySelector('input[type="range"]');
     if (!range) return;
     var dragging = false;
+    var pending = null;
 
     function set(value) {
       var v = Math.max(0, Math.min(100, value));
@@ -82,20 +92,46 @@
       var r = view.getBoundingClientRect();
       return ((e.clientX - r.left) / r.width) * 100;
     }
+    function startDrag(e) {
+      dragging = true;
+      pending = null;
+      view.classList.add('is-dragging');
+      if (view.setPointerCapture) {
+        try { view.setPointerCapture(e.pointerId); } catch (err) {}
+      }
+      set(fromPointer(e));
+    }
 
     range.addEventListener('input', function () { set(Number(range.value)); });
     view.addEventListener('pointerdown', function (e) {
       if (e.button !== undefined && e.button !== 0) return;
-      dragging = true;
-      view.classList.add('is-dragging');
-      if (view.setPointerCapture) view.setPointerCapture(e.pointerId);
-      set(fromPointer(e));
+      if (e.pointerType === 'touch') {
+        // Wait for horizontal drag intent so starting a vertical scroll here does not jump the slider.
+        pending = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        return;
+      }
+      startDrag(e);
     });
     view.addEventListener('pointermove', function (e) {
-      if (dragging) set(fromPointer(e));
+      if (dragging) { set(fromPointer(e)); return; }
+      if (!pending || e.pointerId !== pending.id) return;
+      var dx = Math.abs(e.clientX - pending.x);
+      var dy = Math.abs(e.clientY - pending.y);
+      if (dx < 6 && dy < 6) return;
+      if (dx > dy) startDrag(e);
+      else pending = null;
     });
-    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (type) {
+    view.addEventListener('pointerup', function (e) {
+      if (pending && e.pointerId === pending.id) {
+        if (Math.hypot(e.clientX - pending.x, e.clientY - pending.y) < 6) set(fromPointer(e));
+        pending = null;
+      }
+      dragging = false;
+      view.classList.remove('is-dragging');
+    });
+    ['pointercancel', 'lostpointercapture'].forEach(function (type) {
       view.addEventListener(type, function () {
+        pending = null;
         dragging = false;
         view.classList.remove('is-dragging');
       });
@@ -108,7 +144,7 @@
   /* ---------- Gameplay clip, then the slider (Polychrome homepage) ----------
      The clip plays once over the slider when it comes into view. It ends on the restored portal,
      so the slider waits underneath at fully restored, the clip fades away, and the grey sweeps
-     back to the middle. Skip, a touch on the clip or the slider's keys hand over at once.
+     back to the middle. Skip, a tap on the clip or the slider's keys hand over at once.
      Reduced motion, a blocked autoplay or a failed load leave the slider as it was. */
   Array.prototype.forEach.call(sliders, function (view) {
     var src = view.getAttribute('data-clip');
@@ -121,6 +157,8 @@
     var label = media && media.querySelector('[data-clip-label]');
     var replay = media && media.querySelector('.compare__replay');
     var dragLabel = label ? label.textContent : '';
+    var replayLabel = replay ? replay.textContent : '';
+    var watchLabel = (replay && replay.getAttribute('data-watch-label')) || 'Watch the clip';
 
     var video = document.createElement('video');
     video.className = 'compare__video';
@@ -131,7 +169,7 @@
     video.setAttribute('aria-hidden', 'true');
     video.setAttribute('tabindex', '-1');
     // MP4 (H.264) plays everywhere that matters; the WebM (VP9) copy is for browsers without H.264.
-    var mp4 = video.canPlayType && video.canPlayType('video/mp4; codecs="avc1.640028"');
+    var mp4 = video.canPlayType && video.canPlayType(small ? 'video/mp4; codecs="avc1.64001E"' : 'video/mp4; codecs="avc1.64001F"');
     var webm = video.canPlayType && video.canPlayType('video/webm; codecs="vp9"');
     var file = mp4 ? (small && view.getAttribute('data-clip-small')) || src
       : webm ? (small && view.getAttribute('data-clip-small-webm')) || view.getAttribute('data-clip-webm') : '';
@@ -146,7 +184,7 @@
     skip.setAttribute('aria-label', 'Skip the gameplay clip');
     skip.innerHTML = 'Skip <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l6 6-6 6M13 6l6 6-6 6"/></svg>';
 
-    var active = false, raf = 0, waitTimer = 0, sweepTimer = 0;
+    var active = false, played = false, raf = 0, waitTimer = 0, sweepTimer = 0, clipTap = null;
 
     function cancelSweep() {
       clearTimeout(sweepTimer);
@@ -167,13 +205,17 @@
     function handOver(quick) {
       if (!active) return;
       active = false;
+      clipTap = null;
       clearTimeout(waitTimer);
       setPos(100);
       video.classList.add('is-gone');
       skip.hidden = true;
       view.classList.remove('is-clip');
       if (label) label.textContent = dragLabel;
-      if (replay) replay.hidden = false;
+      if (replay) {
+        replay.textContent = played ? replayLabel : watchLabel;
+        replay.hidden = false;
+      }
       if (quick) { video.pause(); setPos(50); }
       else {
         setTimeout(function () { if (!active) video.pause(); }, 700);
@@ -183,6 +225,7 @@
     function arm() {
       cancelSweep();
       active = true;
+      clipTap = null;
       view.classList.add('is-clip');
       video.classList.remove('is-gone');
       skip.hidden = false;
@@ -195,21 +238,39 @@
       var p = video.play();
       if (p && p.catch) p.catch(function () { handOver(true); });
       clearTimeout(waitTimer);
-      waitTimer = setTimeout(function () { if (video.paused) handOver(true); }, 8000);
+      waitTimer = setTimeout(function () {
+        if (active && (video.paused || video.readyState < 3 || video.currentTime === 0)) handOver(true);
+      }, 8000);
     }
 
     video.addEventListener('ended', function () { handOver(false); });
     video.addEventListener('error', function () { handOver(true); });
-    video.addEventListener('playing', function () { clearTimeout(waitTimer); if (!active) video.pause(); });
+    video.addEventListener('playing', function () { played = true; clearTimeout(waitTimer); if (!active) video.pause(); });
     skip.addEventListener('pointerdown', function (e) { e.stopPropagation(); });
     skip.addEventListener('click', function () { handOver(true); });
-    // While the clip shows, a touch hands over rather than moving the slider hidden under it.
+    // While the clip shows, a click or short tap hands over without aborting vertical page scroll.
     view.addEventListener('pointerdown', function (e) {
       if (!active) { cancelSweep(); return; }
       if (skip.contains(e.target)) return;
       e.stopImmediatePropagation();
-      e.preventDefault();
-      handOver(true);
+      if (e.pointerType !== 'touch') {
+        e.preventDefault();
+        handOver(true);
+        return;
+      }
+      clipTap = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    }, true);
+    view.addEventListener('pointerup', function (e) {
+      if (!active || !clipTap || e.pointerId !== clipTap.id) return;
+      var moved = Math.hypot(e.clientX - clipTap.x, e.clientY - clipTap.y);
+      clipTap = null;
+      if (moved < 10) {
+        e.stopImmediatePropagation();
+        handOver(true);
+      }
+    }, true);
+    view.addEventListener('pointercancel', function (e) {
+      if (clipTap && e.pointerId === clipTap.id) clipTap = null;
     }, true);
     range.addEventListener('focus', function () { if (active) handOver(true); });
     range.addEventListener('input', cancelSweep);
@@ -278,7 +339,8 @@
       picker.selectedIndex = 0;
     }
     setMode();
-    manual.addEventListener('change', setMode);
+    if (manual.addEventListener) manual.addEventListener('change', setMode);
+    else if (manual.addListener) manual.addListener(setMode);
 
     picker.addEventListener('change', function () {
       strip.scrollLeft = screens[picker.selectedIndex].offsetLeft - screens[0].offsetLeft;
