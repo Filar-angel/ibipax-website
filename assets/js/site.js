@@ -7,8 +7,8 @@
      Until then, the Steam buttons scroll to the "Coming soon" section and the badges stay unlinked. */
   var POLYCHROME_LINKS = {
     steam: '',      // e.g. https://store.steampowered.com/app/0000000/Polychrome_Restoration_Simulator/
-    appStore: '',   // e.g. https://apps.apple.com/app/id0000000000
-    googlePlay: ''  // e.g. https://play.google.com/store/apps/details?id=com.ibipax.polychrome
+    appStore: 'https://apps.apple.com/us/app/polychrome-restoration-sim/id6840533139',
+    googlePlay: 'https://play.google.com/store/apps/details?id=com.ibipax.polychrome'
   };
 
   /* ---------- Store links ---------- */
